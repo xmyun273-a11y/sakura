@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>遠くから聞こえた歌は終わりなく</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #1746F5;
+  }
+  #stage {
+    position: fixed; inset: 0;
+    width: 100vw; height: 100dvh; overflow: hidden;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    box-sizing: border-box;
+  }
+  #text-layer {
+
+    position: fixed;
+    left: 50%;
+    top: 55%;
+    transform: translate(-50%, -50%);
+    color: rgb(255, 255, 255);
+    font-family: "Brush Script MT", "Dancing Script", cursive;
+    font-weight: 400;
+    white-space: nowrap;
+    letter-spacing: 1px;
+    opacity: 0.78;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    z-index: 20;
+    top: 50%; 
+  }
+#signature {
+  position: fixed;
+  right: 5vw;
+  bottom: 5vh;
+  
+ font-family: "Brush Script MT", "Dancing Script", cursive;
+  
+  font-weight: 500;
+  font-style: italic;
+  
+  color: rgba(255, 255, 255, 0.3);
+  letter-spacing: 0.9px;
+  
+  font-size: clamp(7px, 2vw, 16px);
+  
+  pointer-events: none;
+  user-select: none;
+  z-index: 20;
+}
+  
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="canvas"></canvas></div>
+<div id="text-layer"></div>
+<div id="signature">Amidor</div> 
+
+<script>
+"use strict";
+
+const CONFIG = {
+  colors: {
+    bg: "#1746F5",
+    bgBright: "#2052FF",
+    bgDeep: "#07133D",
+    petal: "#FFFFFF",
+    branch: {
+      main: "#05091D",
+      mid:  "#07112D",
+      fine: "#0A1942",
+    }
+  },
+  bgVariation: 0.045,
+
+  branch: {
+    seed: 2147,
+    maxDepth: 9,
+    baseLength: 0.31,
+    lengthDecay: 0.78,
+    curvature: 0.22,
+    angleSpread: 0.9,
+    baseWidth: 0.013,
+    widthDecay: 0.75,
+    rootCount: 4,
+    swayFrom: 4,
+    swayAmp: 50,
+    swaySpeed: 0.3,
+  },
+
+  petals: {
+    brightnessMin: 0.7,
+    brightnessMax: 1.0,
+    count: 0,
+    perPixel: 0.015,
+    minCount: 1000,
+    maxCount: 2500,
+    hangTime: 2.0,
+    flowerCount: 0,
+    flowerRatio: 0.03,
+    smallSizeMin: 1.5,
+    smallSizeMax: 6.2,
+    medSizeMin: 7.0,
+    medSizeMax: 13.0,
+    flowerSizeMin: 11,
+    flowerSizeMax: 20,
+  },
+
+  wind: {
+    baseX: 16, baseY: 10,
+    ampX1: 14, ampX2: 10, ampY1: 10, ampY2: 8,
+    f1: 0.30, f2: 0.19, f3: 0.23,
+    k1: 3.1, k2: 2.7, l1: 2.6, l2: 3.3, l3: 2.9,
+  },
+
+  density: {
+    speed: 0.22,
+    driftSpeed: 0.0055,
+  },
+
+  motion: {
+    fadeIn: 2.8,
+    fadeOut: 2.2,
+    turbAmp: 22,
+  },
+
+  glow: 0.2,
+
+  text: {
+    content: "遠くから聞こえた歌は終わりなく.",
+    top: 0.55,
+    letterSpacing: 1,
+    opacity: 0.78,
+    minSize: 8,
+    maxSize: 20,
+  },
+
+  performance: {
+    maxDelta: 0.05,
+    maxDpr: 1.5,
+  },
+
+  intro: { duration: 1.6 },
+
+  paused: false,
+};
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const textLayer = document.getElementById("text-layer");
+
+const motionScale = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0.35 : 1;
+
+let dpr = 1, W = 0, H = 0;
+
+function applyCanvasSize() {
+  dpr = Math.min(window.devicePixelRatio || 1, CONFIG.performance.maxDpr);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  canvas.style.width = W + "px";
+  canvas.style.height = H + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+const TAU = Math.PI * 2;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randInt = (a, b) => Math.floor(rand(a, b + 1));
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const rad = (d) => (d * Math.PI) / 180;
+
+function gauss() {
+  let u = 0, v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * v);
+}
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+let branches = [];
+let anchors = [];
+
+function clampAngle(a) { return clamp(a, 0.14, 1.42); }
+
+function growBranch(x, y, angle, len, width, level, rng, distFromRoot = 0) {
+  const ex = x + Math.cos(angle) * len;
+  const ey = y + Math.sin(angle) * len;
+  const bend = (rng() * 2 - 1) * len * CONFIG.branch.curvature;
+  const mx = x + Math.cos(angle) * len * 0.5;
+  const my = y + Math.sin(angle) * len * 0.5;
+  const nx = -Math.sin(angle), ny = Math.cos(angle);
+
+  branches.push({ 
+    x1: x, y1: y, 
+    cx: mx + nx * bend, cy: my + ny * bend, 
+    x2: ex, y2: ey, 
+    width, level, 
+    distFromRoot: distFromRoot, 
+    endDist: distFromRoot + len 
+  });
+  
+  if (level >= 2) anchors.push({ x: ex, y: ey, angle });
+
+  if (level >= CONFIG.branch.maxDepth || len < 2.5) return;
+
+  const r = rng();
+  const children = r < 0.5 ? 1.5 : (r < 0.8 ? 1.5 : 3); 
+  for (let i = 0; i < children; i++) {
+    const na = clampAngle(angle + (rng() * 2 - 1) * CONFIG.branch.angleSpread);
+    const nl = len * CONFIG.branch.lengthDecay * (0.85 + rng() * 0.3);
+    const nw = width * CONFIG.branch.widthDecay;
+    growBranch(ex, ey, na, nl, nw, level + 1, rng, distFromRoot + len);
+  }
+}
+function generateBranches() {
+  branches = []; anchors = [];
+  const rng = mulberry32(CONFIG.branch.seed);
+  
+  const aspect = W / H;
+  const sizeFactor = aspect < 1 ? 1.0 : Math.min(W, H); 
+  const baseLen = aspect < 1 ? H * 0.35 : Math.min(W, H) * CONFIG.branch.baseLength;
+  const baseW = aspect < 1 ? 8 : clamp(Math.min(W, H) * CONFIG.branch.baseWidth, 3, 8);
+  
+  const startX = W * (aspect < 1 ? -2 : -0.21);
+  const startY = H * (aspect < 1 ? -0.7 : -0.65);
+  
+  const baseAngle = aspect < 1 ? rad(50) : rad(32);
+  
+  const roots = [
+    { x: startX, y: startY, a: rad(20) },
+    { x: startX, y: startY, a: rad(40) },
+    { x: startX, y: startY, a: rad(60) },
+    { x: startX, y: startY, a: rad(80) },
+  ].slice(0, CONFIG.branch.rootCount);
+  
+  roots.forEach((rt, i) => { 
+    growBranch(rt.x, rt.y, rt.a, baseLen * (0.9 + i * 0.06), baseW * (i === 0 ? 1 : 0.8), 0, rng); 
+  });
+}
+  function pickAnchor() {
+    if (branches.length === 0) return { x: W * rand(0.05, 0.4), y: H * rand(0.02, 0.35), angle: rad(45) };
+    const b = branches[randInt(0, branches.length - 1)];
+    const t = Math.random();
+    const x = (1 - t) * (1 - t) * b.x1 + 2 * (1 - t) * t * b.cx + t * t * b.x2;
+    const y = (1 - t) * (1 - t) * b.y1 + 2 * (1 - t) * t * b.cy + t * t * b.y2;
+    return { x: x, y: y, angle: rad(45) };
+}
+function levelColor(level) {
+  const c = CONFIG.colors.branch;
+  if (level <= 1) return c.main;
+  if (level <= 3) return c.mid;
+  return c.fine;
+}
+function levelAlpha(level) {
+  if (level <= 3) return 1;
+  return clamp(0.9 - (level - 3) * 0.08, 0.55, 1);
+}
+
+function swayOf(seg, t) {
+  const k = seg.level / CONFIG.branch.maxDepth;
+  const amp = CONFIG.branch.swayAmp * k * k * motionScale;
+  const s = Math.sin(t * CONFIG.branch.swaySpeed + seg.phase);
+  const dx = seg.x2 - seg.x1, dy = seg.y2 - seg.y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len, ny = dx / len;
+  return { x: (nx + 0.35) * s * amp, y: (ny + 0.6) * s * amp };
+}
+
+function drawBranches(t) {
+  if (branches.length === 0) return;
+  
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  
+  const windDelay = CONFIG.petals.hangTime;
+  const windTime = Math.max(0, t - windDelay);
+  
+  const windIntensity = Math.min(1, windTime / 1.9); 
+  
+  const windGlobal = (Math.sin(windTime * CONFIG.branch.swaySpeed) + 1) * 0.5 * windIntensity;
+
+  let maxDist = 1;
+  for (let i = 0; i < branches.length; i++) {
+    if (branches[i].endDist > maxDist) maxDist = branches[i].endDist;
+  }
+
+  for (let i = 0; i < branches.length; i++) {
+    const seg = branches[i];
+    
+    const w1 = seg.distFromRoot / maxDist;
+    const w2 = seg.endDist / maxDist;
+    
+    const amp = CONFIG.branch.swayAmp;
+    const dx1 = windGlobal * amp * w1;
+    const dy1 = windGlobal * amp * w1 * 0.3;
+    
+    const dx2 = windGlobal * amp * w2;
+    const dy2 = windGlobal * amp * w2 * 0.3;
+    
+    const x1 = seg.x1 + dx1;
+    const y1 = seg.y1 + dy1;
+    const x2 = seg.x2 + dx2;
+    const y2 = seg.y2 + dy2;
+    const cx = seg.cx + (dx1 + dx2) * 0.5;
+    const cy = seg.cy + (dy1 + dy2) * 0.5;
+    
+    ctx.strokeStyle = levelColor(seg.level);
+    ctx.globalAlpha = levelAlpha(seg.level);
+    ctx.lineWidth = seg.width;
+    
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo(cx, cy, x2, y2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+const SPRITES = { small: [], med: [], flower: [] };
+let glowSprite = null;
+
+function petalPath(g, r, variant) {
+  const w = r * (0.62 + (variant % 4) * 0.05);
+  const lean = (variant % 3) * 0.08 - 0.08;
+  g.beginPath();
+  g.moveTo(0, -r);
+  g.bezierCurveTo(w + lean * r, -r * 0.32, w * 0.9, r * 0.5, 0, r * 0.82);
+  g.bezierCurveTo(-w * 0.9, r * 0.5, -w + lean * r, -r * 0.32, 0, -r);
+  g.fill();
+}
+
+function strapPath(g, r, variant) {
+  const bend = (variant % 3) * 0.12 - 0.12;
+  g.beginPath();
+  g.moveTo(0, -r);
+  g.bezierCurveTo(r * 0.34, -r * 0.7, r * 0.30 + bend * r, 0, bend * r, r * 0.92);
+  g.bezierCurveTo(-r * 0.30 + bend * r, 0, -r * 0.34, -r * 0.7, 0, -r);
+  g.fill();
+}
+
+function makeSprite(size, drawFn) {
+  const c = document.createElement("canvas");
+  c.width = size; c.height = size;
+  const g = c.getContext("2d");
+  g.translate(size / 2, size / 2);
+  g.fillStyle = CONFIG.colors.petal;
+  drawFn(g, size * 0.45);
+  return c;
+}
+
+function makeFlowerSprite(petalCount, size, seed) {
+  const c = document.createElement("canvas");
+  c.width = size; c.height = size;
+  const g = c.getContext("2d");
+  g.translate(size / 2, size / 2);
+  g.fillStyle = CONFIG.colors.petal;
+  const R = size * 0.34;
+  for (let i = 0; i < petalCount; i++) {
+    const ang = (i / petalCount) * TAU + (seed % 7) * 0.02;
+    g.save();
+    g.rotate(ang);
+    const w = R * 0.30 + (seed % 3) * R * 0.02;
+    g.beginPath();
+    g.moveTo(0, R * 0.10);
+    g.bezierCurveTo(w, -R * 0.5, w * 0.85, -R * 0.82, 0, -R);
+    g.bezierCurveTo(-w * 0.85, -R * 0.82, -w, -R * 0.5, 0, R * 0.10);
+    g.fill();
+    g.restore();
+  }
+  g.fillStyle = "rgba(255,255,255,0.92)";
+  g.beginPath();
+  g.arc(0, 0, size * 0.045, 0, TAU);
+  g.fill();
+  return c;
+}
+
+function makeGlowSprite() {
+  const c = document.createElement("canvas");
+  c.width = 64; c.height = 64;
+  const g = c.getContext("2d");
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, "rgba(255,255,255,0.55)");
+  gr.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  return c;
+}
+
+function buildSprites() {
+  SPRITES.small.length = 0;
+  SPRITES.med.length = 0;
+  SPRITES.flower.length = 0;
+  for (let i = 0; i < 6; i++) SPRITES.small.push(makeSprite(30, (g, r) => petalPath(g, r, i)));
+  for (let i = 0; i < 4; i++) SPRITES.med.push(makeSprite(44, (g, r) => strapPath(g, r, i)));
+  const petals = [4, 5, 5, 4];
+  for (let i = 0; i < 4; i++) SPRITES.flower.push(makeFlowerSprite(petals[i], 64, i * 3 + 1));
+  glowSprite = makeGlowSprite();
+}
+
+function getDriftCenter(t) {
+  const u = (t * CONFIG.density.driftSpeed) % 1;
+  return { x: 0.32 + 0.40 * u, y: 0.44 + 0.07 * Math.sin(u * TAU * 0.5) };
+}
+
+function flowerFields(t) {
+  const drift = getDriftCenter(t);
+  return [
+    { x: 0.26, y: 0.30, sx: 0.24, sy: 0.22, w: 0.40 },
+    { x: drift.x, y: drift.y, sx: 0.26, sy: 0.24, w: 0.30 },
+    { x: 0.56, y: 0.63, sx: 0.42, sy: 0.40, w: 0.30 },
+  ];
+}
+
+function sampleGaussField(fields) {
+  const total = fields.reduce((s, f) => s + f.w, 0);
+  let r = Math.random() * total, f = fields[fields.length - 1];
+  for (let i = 0; i < fields.length; i++) { r -= fields[i].w; if (r <= 0) { f = fields[i]; break; } }
+  const x = clamp(f.x + gauss() * f.sx, 0.02, 0.98);
+  const y = clamp(f.y + gauss() * f.sy, 0.02, 0.98);
+  return { x: x * W, y: y * H };
+}
+
+function windAt(x, y, t, dens) {
+  const nx = x / W, ny = y / H;
+  const w = CONFIG.wind;
+  const strength = (0.6 + dens * 0.6) * motionScale;
+  const vx = w.baseX
+    + w.ampX1 * Math.sin(t * w.f1 + ny * w.k1 + nx * w.l1)
+    + w.ampX2 * Math.sin(t * w.f2 - nx * w.l2 + ny * w.k1 * 0.5);
+  const vy = w.baseY
+    + w.ampY1 * Math.cos(t * w.f1 * 0.83 + nx * w.l3 - ny * w.k2)
+    + w.ampY2 * Math.sin(t * w.f3 + ny * w.k1 + nx * w.l1 * 1.6);
+  return { x: vx * strength, y: vy * strength };
+}
+
+function turbulence(x, y, t) {
+  const a = CONFIG.motion.turbAmp * motionScale;
+  const n1 = Math.sin(t * 1.4 + x * 0.012 + y * 0.009);
+  const n2 = Math.cos(t * 0.9 - x * 0.007 + y * 0.013);
+  const n3 = Math.sin(t * 1.1 + x * 0.005 - y * 0.011);
+  return { x: (n1 * 0.7 + n2 * 0.5 + n3 * 0.4) * a, y: (n1 * 0.4 + n2 * 0.7 + n3 * 0.5) * a };
+}
+
+function densityAt(t) {
+  const s = CONFIG.density.speed;
+  const a = Math.sin(t * s);
+  const b = Math.sin(t * s * 0.37 + 1.7);
+  return 0.5 + 0.5 * (0.62 * a + 0.38 * b);
+}
+
+let layers = { far: null, mid: null, near: null, flowers: null };
+
+function makeLayer(count, kind, avgLife) {
+  const pool = [];
+  for (let i = 0; i < count; i++) pool.push({ active: false });
+  return { pool, free: pool.slice(), kind, avgLife, budget: 0, spawnRate: count / avgLife };
+}
+
+function computeCounts() {
+  const area = W * H;
+  const total = CONFIG.petals.count || clamp(Math.round(area * CONFIG.petals.perPixel), CONFIG.petals.minCount, CONFIG.petals.maxCount);
+  return {
+    far: Math.round(total * 0.22),
+    mid: Math.round(total * 0.63),
+    near: Math.round(total * 0.3),
+    flowers: CONFIG.petals.flowerCount || Math.max(8, Math.round(total * CONFIG.petals.flowerRatio)),
+  };
+}
+
+function buildLayers() {
+  const c = computeCounts();
+  layers = {
+    far: makeLayer(c.far, "far", 24),
+    mid: makeLayer(c.mid, "mid", 20),
+    near: makeLayer(c.near, "near", 16),
+    flowers: makeLayer(c.flowers, "flower", 36),
+  };
+}
+
+function initParticle(p, t, kind) {
+  p.active = true;
+  p.age = 0; p.alphaNow = -rand(0, 1.2);
+  p.vx = 0; p.vy = 0;
+  p.rot = rand(0, TAU); p.phase = rand(0, TAU);
+
+  if (kind === "flower") {
+    const a = pickAnchor();
+    p.anchorX = a.x; p.anchorY = a.y;
+    p.x = a.x + rand(-5, 5); p.y = a.y + rand(2, 10);
+    p.state = "hang";
+    p.releaseAt = t + CONFIG.petals.hangTime + rand(0, 2.5);
+    p.vx = rand(6, 16); p.vy = rand(4, 10);
+
+    p.sprite = SPRITES.flower[randInt(0, SPRITES.flower.length - 1)];
+    p.size = rand(CONFIG.petals.flowerSizeMin, CONFIG.petals.flowerSizeMax);
+    p.rotSpeed = rand(-0.5, 0.5) * motionScale; p.alpha = rand(0.9, 1); p.life = rand(30, 50);
+    p.glow = true; p.windScale = 0.8; p.follow = 0.8; p.driftX = rand(10, 22); p.driftY = rand(4, 10); p.maxSpeed = 46;
+  } else {
+    const a = pickAnchor();
+    p.anchorX = a.x; p.anchorY = a.y;
+    p.x = a.x + rand(-25, 18);
+    p.y = a.y + rand(-10, 20);
+    p.state = "hang";
+    p.releaseAt = t + CONFIG.petals.hangTime + rand(0, 2.5);
+    p.vx = rand(6, 16); p.vy = rand(4, 10);
+
+    let useMed, sMin, sMax, aMin, aMax, windScale, follow, driftX, driftY, maxSpeed;
+    if (kind === "far") {
+      useMed = false;
+      sMin = CONFIG.petals.smallSizeMin * 0.8; sMax = CONFIG.petals.smallSizeMax * 0.8;
+      aMin = 0.40; aMax = 0.68;
+      windScale = 0.5; follow = 0.5; driftX = rand(6, 14); driftY = rand(6, 12); maxSpeed = 26;
+    } else if (kind === "mid") {
+      useMed = Math.random() < 0.42;
+      sMin = useMed ? CONFIG.petals.medSizeMin : CONFIG.petals.smallSizeMin;
+      sMax = useMed ? CONFIG.petals.medSizeMax : CONFIG.petals.smallSizeMax;
+      aMin = 0.72; aMax = 0.96;
+      windScale = 1.0; follow = 0.9; driftX = rand(12, 22); driftY = rand(8, 14); maxSpeed = 52;
+    } else {
+      useMed = Math.random() < 0.55;
+      sMin = useMed ? CONFIG.petals.medSizeMin * 1.1 : CONFIG.petals.smallSizeMin * 1.3;
+      sMax = useMed ? CONFIG.petals.medSizeMax * 1.2 : CONFIG.petals.smallSizeMax * 1.5;
+      aMin = 0.85; aMax = 1;
+      windScale = 1.4; follow = 1.1; driftX = rand(20, 34); driftY = rand(10, 18); maxSpeed = 95;
+    }
+    const arr = useMed ? SPRITES.med : SPRITES.small;
+    p.sprite = arr[randInt(0, arr.length - 1)];
+    p.size = rand(sMin, sMax);
+    p.rotSpeed = rand(-1.4, 1.4) * motionScale * (kind === "far" ? 0.5 : 1);
+    p.alpha = rand(aMin, aMax);
+    p.life = rand(28, 55);
+    p.glow = false;
+    p.windScale = windScale; p.follow = follow;
+    p.driftX = driftX; p.driftY = driftY; p.maxSpeed = maxSpeed;
+  }
+  const sizeScale = Math.min(W, H) / 800; 
+  p.size = p.size * Math.max(0, sizeScale);
+  
+  p.baseSize = p.size;
+  p.brightness = rand(CONFIG.petals.brightnessMin, CONFIG.petals.brightnessMax);
+  p.wobFreq = rand(0.5, 1.3);
+  p.wobAmp = rand(0.1, 0.4);
+  p.breatheFreq = rand(0.2, 0.9);
+}
+
+function updateParticle(p, dt, t, dens) {
+  p.age += dt;
+  p.alphaNow += (p.alpha - p.alphaNow) * Math.min(1, CONFIG.motion.fadeIn * dt);
+
+  if (p.state === "hang") {
+    p.x = p.anchorX + Math.sin(t * 0.9 + p.phase) * 1.1;
+    p.y = p.anchorY + Math.cos(t * 0.7 + p.phase) * 0.9;
+    p.rot += p.rotSpeed * 0.4 * dt;
+    p.size = p.baseSize * (1 + 0.05 * Math.sin(t * p.breatheFreq + p.phase));
+    if (t >= p.releaseAt) {
+      p.state = "fall";
+      p.vx = rand(6, 18);
+      p.vy = rand(4, 12);
+    }
+    return;
+  }
+
+  const w = windAt(p.x, p.y, t, dens);
+  p.vx += (w.x * p.windScale + p.driftX - p.vx) * p.follow * dt;
+  p.vy += (w.y * p.windScale + p.driftY - p.vy) * p.follow * dt;
+  const tu = turbulence(p.x, p.y, t);
+  p.vx += tu.x * dt;
+  p.vy += tu.y * dt;
+  const sp = Math.hypot(p.vx, p.vy);
+  if (sp > p.maxSpeed) { const k = p.maxSpeed / sp; p.vx *= k; p.vy *= k; }
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
+  p.rot += p.rotSpeed * dt + Math.sin(t * p.wobFreq + p.phase) * p.wobAmp * dt;
+  p.size = p.baseSize * (1 + 0.06 * Math.sin(t * p.breatheFreq + p.phase));
+}
+
+function outOfBounds(p) {
+  const m = 60;
+  return p.y > H + m || p.y < -m || p.x < -m || p.x > W + m;
+}
+
+function updateLayer(ly, dt, t, dens, intro) {
+  const densityTarget = ly.kind === "flower" ? 0.85 : 0.35 + 0.65 * dens;
+  ly.budget += ly.spawnRate * densityTarget * intro * dt;
+  const numSpawn = Math.floor(ly.budget);
+  ly.budget -= numSpawn;
+  for (let k = 0; k < numSpawn && ly.free.length > 0; k++) {
+    initParticle(ly.free.pop(), t, ly.kind);
+  }
+  const pool = ly.pool;
+  for (let i = 0; i < pool.length; i++) {
+    const p = pool[i];
+    if (!p.active) continue;
+    updateParticle(p, dt, t, dens);
+    if (outOfBounds(p)) {
+      p.active = false; ly.free.push(p);
+    } else if (p.age > p.life) {
+      p.alphaNow -= CONFIG.motion.fadeOut * dt;
+      if (p.alphaNow <= 0) { p.active = false; ly.free.push(p); }
+    }
+  }
+}
+
+function primeLayer(ly, target, t) {
+  let n = 0;
+  while (n < target && ly.free.length > 0) { initParticle(ly.free.pop(), t, ly.kind); n++; }
+}
+function primeLayers(t) {
+  const dens = densityAt(t);
+  const fill = (ly, base) => primeLayer(ly, ly.kind === "flower" ? base : Math.round(base * (0.35 + 0.65 * dens)), t);
+  fill(layers.far, layers.far.pool.length);
+  fill(layers.mid, layers.mid.pool.length);
+  fill(layers.near, layers.near.pool.length);
+  fill(layers.flowers, layers.flowers.pool.length);
+}
+
+let bgVariant = null;
+
+function buildBackground() {
+  const vw = Math.max(1, Math.round(W / 2));
+  const vh = Math.max(1, Math.round(H / 2));
+  bgVariant = document.createElement("canvas");
+  bgVariant.width = vw; bgVariant.height = vh;
+  const g = bgVariant.getContext("2d");
+  g.fillStyle = CONFIG.colors.bg;
+  g.fillRect(0, 0, vw, vh);
+  if (CONFIG.bgVariation > 0) {
+    let gr = g.createRadialGradient(vw * 0.12, vh * 0.10, 0, vw * 0.12, vh * 0.10, Math.max(vw, vh) * 0.95);
+    gr.addColorStop(0, "rgba(32,82,255," + CONFIG.bgVariation.toFixed(3) + ")");
+    gr.addColorStop(1, "rgba(23,70,245,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, vw, vh);
+    gr = g.createRadialGradient(vw * 0.92, vh * 0.98, 0, vw * 0.92, vh * 0.98, Math.max(vw, vh) * 1.1);
+    gr.addColorStop(0, "rgba(7,19,61," + (CONFIG.bgVariation * 0.8).toFixed(3) + ")");
+    gr.addColorStop(1, "rgba(23,70,245,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, vw, vh);
+  }
+}
+
+function drawBackground() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = CONFIG.colors.bg;
+  ctx.fillRect(0, 0, W, H);
+  if (bgVariant) ctx.drawImage(bgVariant, 0, 0, W, H);
+}
+
+function drawGlow(p) {
+  const gs = p.size * 2.6;
+  ctx.setTransform(dpr, 0, 0, dpr, dpr * p.x, dpr * p.y);
+  ctx.globalAlpha = clamp(p.alphaNow, 0, 1) * CONFIG.glow;
+  ctx.drawImage(glowSprite, -gs / 2, -gs / 2, gs, gs);
+}
+
+function drawParticle(p) {
+  const c = Math.cos(p.rot), s = Math.sin(p.rot);
+  ctx.setTransform(dpr * c, dpr * s, -dpr * s, dpr * c, dpr * p.x, dpr * p.y);
+  ctx.globalAlpha = clamp(p.alphaNow * p.brightness, 0, 1); 
+  ctx.drawImage(p.sprite, -p.size / 2, -p.size / 2, p.size, p.size);
+ 
+if (CONFIG.glow > 0 && p.size > 4) {
+    const gs = p.size * 2.5;
+    ctx.globalAlpha = clamp(p.alphaNow, 0, 1) * CONFIG.glow * 1.6 ;
+    ctx.drawImage(glowSprite, -gs / 2, -gs / 2, gs, gs);
+  }
+  
+  ctx.globalAlpha = clamp(p.alphaNow * p.brightness, 0, 1);
+  ctx.drawImage(p.sprite, -p.size / 2, -p.size / 2, p.size, p.size);
+  ctx.restore();
+}
+
+function drawLayer(ly) {
+  const pool = ly.pool;
+  for (let i = 0; i < pool.length; i++) {
+    const p = pool[i];
+    if (!p.active) continue;
+    if (p.glow) drawGlow(p);
+    drawParticle(p);
+  }
+}
+
+function render(t) {
+  drawBackground();
+  drawLayer(layers.far);
+  drawBranches(t);
+  drawLayer(layers.mid);
+  drawLayer(layers.near);
+  drawLayer(layers.flowers);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalAlpha = 1;
+}
+
+function layoutText() {
+  textLayer.textContent = CONFIG.text.content;
+  textLayer.style.top = (CONFIG.text.top * 100) + "%";
+  textLayer.style.opacity = CONFIG.text.opacity;
+  
+  const n = CONFIG.text.content.length;
+  const maxW = W * 0.94;
+  
+  const baseDim = Math.min(W, H); 
+  let size = clamp(baseDim * 0.03, 10, 20);
+  
+  const spacing = size * 0.1; 
+  const est = n * 0.62 * size + spacing * (n - 1);
+  
+  if (est > maxW) {
+    size = (maxW - spacing * (n - 1)) / (0.62 * n);
+  }
+  size = clamp(size, CONFIG.text.minSize, CONFIG.text.maxSize);
+  
+  textLayer.style.fontSize = size + "px";
+  textLayer.style.letterSpacing = spacing + "px";
+
+  const signatureEl = document.getElementById("signature");
+  if (signatureEl) {
+    const baseDim = Math.min(W, H);
+    let sigSize = clamp(baseDim * 0.025, 12, 20);
+    signatureEl.style.fontSize = sigSize + "px";
+  }
+}
+
+let rafId = 0, lastTime = 0, elapsed = 0;
+
+function frame(now) {
+  rafId = requestAnimationFrame(frame);
+  if (lastTime === 0) lastTime = now;
+  let dt = clamp((now - lastTime) / 1000, 0, CONFIG.performance.maxDelta);
+  lastTime = now;
+  if (!CONFIG.paused && !document.hidden) {
+    elapsed += dt;
+    step(dt, elapsed);
+  }
+  render(elapsed);
+}
+
+function step(dt, t) {
+  const dens = densityAt(t);
+  const intro = clamp(t / CONFIG.intro.duration, 0, 1);
+  updateLayer(layers.far, dt, t, dens, intro);
+  updateLayer(layers.mid, dt, t, dens, intro);
+  updateLayer(layers.near, dt, t, dens, intro);
+  updateLayer(layers.flowers, dt, t, dens, intro);
+}
+
+let resizeTimer = 0;
+function onResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(rebuild, 150);
+}
+
+function rebuild() {
+  applyCanvasSize();
+  buildBackground();
+  generateBranches();
+  buildLayers();
+  primeLayers(elapsed);
+  layoutText();
+}
+
+function destroy() {
+  cancelAnimationFrame(rafId);
+  window.removeEventListener("resize", onResize);
+  if (window.visualViewport) window.visualViewport.removeEventListener("resize", onResize);
+}
+
+function init() {
+  applyCanvasSize();
+  buildBackground();
+  buildSprites();
+  generateBranches();
+  buildLayers();
+  primeLayers(0);
+  layoutText();
+  lastTime = 0;
+  elapsed = 0;
+  rafId = requestAnimationFrame(frame);
+}
+
+window.addEventListener("resize", onResize);
+if (window.visualViewport) window.visualViewport.addEventListener("resize", onResize);
+window.addEventListener("beforeunload", () => cancelAnimationFrame(rafId));
+
+init();
+
+window.sakuraArt = {
+  pause: () => { CONFIG.paused = true; },
+  resume: () => { CONFIG.paused = false; lastTime = 0; },
+  config: CONFIG,
+  destroy,
+};
+</script>
+</body>
+</html>
