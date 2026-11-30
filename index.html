@@ -135,6 +135,16 @@ const CONFIG = {
     turbAmp: 22,
   },
 
+  // 指针像一阵小风：靠近的花瓣被卷开，悬挂的会被抖落
+  gust: {
+    radius: 160,       // 影响半径（px）
+    strength: 700,     // 圆心处的推力（px/s²）
+    swirl: 0.55,       // 0 = 纯排斥推开，1 = 纯涡旋卷起
+    decay: 0.90,       // 指针停下后，风力每秒保留的比例
+    speedRef: 800,     // 指针达到这个速度时推力拉满
+    hangShake: 500,    // 超过这个速度会抖落悬挂的花瓣
+  },
+
   glow: 0.2,
 
   text: {
@@ -572,6 +582,16 @@ function updateParticle(p, dt, t, dens) {
     p.y = p.anchorY + Math.cos(t * 0.7 + p.phase) * 0.9;
     p.rot += p.rotSpeed * 0.4 * dt;
     p.size = p.baseSize * (1 + 0.05 * Math.sin(t * p.breatheFreq + p.phase));
+    // 指针扫过枝头时，把挂着的花瓣"抖"下来
+    if (gust.active && gust.speed > CONFIG.gust.hangShake) {
+      const gdx = p.x - gust.x, gdy = p.y - gust.y;
+      const gr = CONFIG.gust.radius * 0.8;
+      if (gdx * gdx + gdy * gdy < gr * gr) {
+        p.releaseAt = Math.min(p.releaseAt, t + rand(0.04, 0.3));
+        p.vx += (gdx || 1) * 0.4;
+        p.vy += 2;
+      }
+    }
     if (t >= p.releaseAt) {
       p.state = "fall";
       p.vx = rand(6, 18);
@@ -586,6 +606,25 @@ function updateParticle(p, dt, t, dens) {
   const tu = turbulence(p.x, p.y, t);
   p.vx += tu.x * dt;
   p.vy += tu.y * dt;
+
+  // 指针风：离得越近、扫得越快，推得越狠；留一点涡旋，才像"风"而不是"斥力"
+  if (gust.active) {
+    const gdx = p.x - gust.x, gdy = p.y - gust.y;
+    const R = CONFIG.gust.radius;
+    const d2 = gdx * gdx + gdy * gdy;
+    if (d2 < R * R) {
+      const d = Math.sqrt(d2) || 0.001;
+      const falloff = (1 - d / R) * (1 - d / R);
+      const dirx = gdx / d, diry = gdy / d;
+      const tanx = -diry, tany = dirx;
+      const spd = Math.min(1, gust.speed / CONFIG.gust.speedRef);
+      const push = CONFIG.gust.strength * falloff * (0.35 + spd);
+      const mix = CONFIG.gust.swirl;
+      p.vx += (dirx * (1 - mix) + tanx * mix) * push * dt;
+      p.vy += (diry * (1 - mix) + tany * mix) * push * dt * 0.55;
+      p.rot += push * dt * 0.0012 * (dirx >= 0 ? 1 : -1);
+    }
+  }
   const sp = Math.hypot(p.vx, p.vy);
   if (sp > p.maxSpeed) { const k = p.maxSpeed / sp; p.vx *= k; p.vy *= k; }
   p.x += p.vx * dt;
@@ -753,6 +792,7 @@ function frame(now) {
 }
 
 function step(dt, t) {
+  decayGust(dt);
   const dens = densityAt(t);
   const intro = clamp(t / CONFIG.intro.duration, 0, 1);
   updateLayer(layers.far, dt, t, dens, intro);
@@ -794,6 +834,41 @@ function init() {
   elapsed = 0;
   rafId = requestAnimationFrame(frame);
 }
+
+// ===== 指针风场：鼠标 / 触摸划过时产生一阵会消散的风 =====
+const gust = { x: -9999, y: -9999, vx: 0, vy: 0, speed: 0, active: false };
+let gustLast = null;
+
+function onGustMove(e) {
+  if (gustLast) {
+    // 用两帧之间的位移估算速度，再指数平滑，避免抖动
+    gust.vx = gust.vx * 0.55 + (e.clientX - gustLast.x) * 8;
+    gust.vy = gust.vy * 0.55 + (e.clientY - gustLast.y) * 8;
+  }
+  gustLast = { x: e.clientX, y: e.clientY };
+  gust.x = e.clientX;
+  gust.y = e.clientY;
+  gust.active = true;
+}
+
+function onGustLeave() {
+  gust.active = false;
+  gustLast = null;
+  gust.speed = 0;
+}
+
+function decayGust(dt) {
+  const k = Math.pow(CONFIG.gust.decay, dt * 60);
+  gust.vx *= k;
+  gust.vy *= k;
+  gust.speed = Math.hypot(gust.vx, gust.vy);
+  if (gust.speed < 6) { gust.vx = 0; gust.vy = 0; gust.speed = 0; }
+}
+
+window.addEventListener("pointermove", onGustMove, { passive: true });
+window.addEventListener("pointerdown", onGustMove, { passive: true });
+document.addEventListener("pointerleave", onGustLeave);
+window.addEventListener("blur", onGustLeave);
 
 window.addEventListener("resize", onResize);
 if (window.visualViewport) window.visualViewport.addEventListener("resize", onResize);
